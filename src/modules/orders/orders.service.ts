@@ -54,6 +54,12 @@ const isBlobUrl = (u: unknown): boolean => {
 /** Etapas de produção, na ordem. */
 export const STAGES = ['ARQUIVO', 'ENVIO_IMPRESSAO', 'IMPRESSAO', 'SUBLIMADO', 'CORTE', 'COSTURA', 'EMPACOTADO', 'ENTREGUE'];
 
+/** Pendências que impedem concluir o pedido: pagamento 100% e etapa "Entregue". */
+export const conclusionBlockers = (o: { stages: string[]; paymentStatus?: string }) => [
+  ...(o.paymentStatus === 'PAGO' ? [] : ['O pagamento precisa estar 100% pago para concluir o pedido']),
+  ...(o.stages.includes('ENTREGUE') ? [] : ['Marque a etapa "Entregue" para concluir o pedido']),
+];
+
 const NO_DEADLINE_DAYS = 9999;
 
 /** Normaliza os vínculos: aceita listas ou um id só, sem repetidos. */
@@ -206,6 +212,10 @@ export class OrdersService {
     if (changes.clientId && !changes.clientIds) merged.clientIds = undefined;
     if (changes.responsibleId && !changes.responsibleIds) merged.responsibleIds = undefined;
     await this.validate(merged, dateChanged && !allowPastDate);
+    if (current.status === 'CONCLUIDO' && changes.totalValue !== undefined && changes.totalValue !== current.totalValue) {
+      const paid = current.payments.reduce((s, p) => s + p.amount, 0);
+      if (!changes.totalValue || paid < changes.totalValue) throw new BadRequestException('Reabra o pedido antes de aumentar ou remover o valor total');
+    }
 
     const updated = await this.prisma.$transaction(async (tx) => {
       if (changes.items) {
@@ -227,7 +237,10 @@ export class OrdersService {
 
   async setStatus(id: string, status: OrderStatus) {
     if (!['NAO_INICIADO', 'PENDENTE', 'CONCLUIDO'].includes(status)) throw new BadRequestException('Status inválido');
-    if (!(await this.prisma.order.count({ where: { id } }))) throw new NotFoundException('Pedido não encontrado');
+    if (status === 'CONCLUIDO') {
+      const blockers = conclusionBlockers(await this.get(id));
+      if (blockers.length) throw new BadRequestException(blockers);
+    } else if (!(await this.prisma.order.count({ where: { id } }))) throw new NotFoundException('Pedido não encontrado');
     const o = await this.prisma.order.update({
       where: { id }, data: { status, deliveredAt: status === 'CONCLUIDO' ? today() : null, ...(status === 'CONCLUIDO' ? { stages: STAGES } : {}) }, include, // concluir preenche todas as etapas
     });
@@ -236,7 +249,9 @@ export class OrdersService {
 
   async setStages(id: string, stages: string[]) {
     if (!Array.isArray(stages) || !stages.every((s) => STAGES.includes(s))) throw new BadRequestException('Etapa inválida');
-    if (!(await this.prisma.order.count({ where: { id } }))) throw new NotFoundException('Pedido não encontrado');
+    const current = await this.prisma.order.findUnique({ where: { id }, select: { status: true } });
+    if (!current) throw new NotFoundException('Pedido não encontrado');
+    if (current.status === 'CONCLUIDO' && !stages.includes('ENTREGUE')) throw new BadRequestException('Reabra o pedido antes de desmarcar a etapa "Entregue"');
     const o = await this.prisma.order.update({ where: { id }, data: { stages: STAGES.filter((s) => stages.includes(s)) }, include });
     return this.view(o);
   }
@@ -263,6 +278,7 @@ export class OrdersService {
   }
 
   async removePayment(id: string, paymentId: string) {
+    if (await this.prisma.order.count({ where: { id, status: 'CONCLUIDO' } })) throw new BadRequestException('Reabra o pedido antes de remover um pagamento');
     const { count } = await this.prisma.payment.deleteMany({ where: { id: paymentId, orderId: id } });
     if (!count) throw new NotFoundException('Pagamento não encontrado');
     return this.get(id);
