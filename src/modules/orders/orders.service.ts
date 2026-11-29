@@ -60,6 +60,11 @@ export const conclusionBlockers = (o: { stages: string[]; paymentStatus?: string
   ...(o.stages.includes('ENTREGUE') ? [] : ['Marque a etapa "Entregue" para concluir o pedido']),
 ];
 
+type Conclusion = Parameters<typeof conclusionBlockers>[0] & { status: string };
+/** Só quando a mudança resolve a última pendência: um pedido reaberto não volta a concluir sozinho a cada edição. */
+export const shouldAutoConclude = (before: Conclusion, after: Conclusion) =>
+  after.status !== 'CONCLUIDO' && conclusionBlockers(before).length > 0 && conclusionBlockers(after).length === 0;
+
 const NO_DEADLINE_DAYS = 9999;
 
 /** Normaliza os vínculos: aceita listas ou um id só, sem repetidos. */
@@ -92,6 +97,10 @@ export class OrdersService {
       clients: [row.client, ...row.extraClients].map(toClient),
       responsibles: [row.responsible, ...row.extraResponsibles].map(toResponsible),
     };
+  }
+
+  private async autoConclude(before: Conclusion, after: ReturnType<OrdersService['view']>) {
+    return shouldAutoConclude(before, after) ? this.setStatus(after.id, 'CONCLUIDO') : after;
   }
 
   private async all() {
@@ -232,7 +241,7 @@ export class OrdersService {
         include,
       });
     });
-    return this.view(updated);
+    return this.autoConclude(this.view(current), this.view(updated));
   }
 
   async setStatus(id: string, status: OrderStatus) {
@@ -249,11 +258,10 @@ export class OrdersService {
 
   async setStages(id: string, stages: string[]) {
     if (!Array.isArray(stages) || !stages.every((s) => STAGES.includes(s))) throw new BadRequestException('Etapa inválida');
-    const current = await this.prisma.order.findUnique({ where: { id }, select: { status: true } });
-    if (!current) throw new NotFoundException('Pedido não encontrado');
+    const current = await this.get(id);
     if (current.status === 'CONCLUIDO' && !stages.includes('ENTREGUE')) throw new BadRequestException('Reabra o pedido antes de desmarcar a etapa "Entregue"');
     const o = await this.prisma.order.update({ where: { id }, data: { stages: STAGES.filter((s) => stages.includes(s)) }, include });
-    return this.view(o);
+    return this.autoConclude(current, this.view(o));
   }
 
   async addPayment(id: string, amount: number, paidAt?: string) {
@@ -267,7 +275,7 @@ export class OrdersService {
     else if (o.payments.reduce((s, p) => s + p.amount, 0) + amount > o.totalValue) errors.push('A soma dos pagamentos ultrapassa o valor total do pedido');
     if (errors.length) throw new BadRequestException(errors);
     await this.prisma.payment.create({ data: { orderId: id, amount, paidAt: toDbDate(date) } });
-    return this.get(id);
+    return this.autoConclude(this.view(o), await this.get(id));
   }
 
   /** Itens e pagamentos saem junto (cascade); cliente e responsável permanecem. */
