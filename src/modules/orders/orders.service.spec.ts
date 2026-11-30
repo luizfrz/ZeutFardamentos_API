@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { conclusionBlockers, shouldAutoConclude } from './orders.service.js';
+import { conclusionBlockers, orderDaysLeft, shouldAutoConclude } from './orders.service.js';
 
 describe('conclusionBlockers', () => {
   it('só libera com pagamento 100% e pedido entregue', () => {
@@ -19,5 +19,12 @@ describe('shouldAutoConclude', () => {
     expect(shouldAutoConclude(pending, pending)).toBe(false);
     expect(shouldAutoConclude(ready, ready)).toBe(false); // reaberto
     expect(shouldAutoConclude(pending, { ...ready, status: 'CONCLUIDO' })).toBe(false);
+  });
+});
+
+describe('orderDaysLeft', () => {
+  it('pedido entregue não fica atrasado', () => {
+    expect(orderDaysLeft({ stages: [], deliveryDate: '2000-01-01' })).toBeLessThan(0);
+    expect(orderDaysLeft({ stages: ['ENTREGUE'], deliveryDate: '2000-01-01' })).toBeGreaterThan(29);
   });
 });

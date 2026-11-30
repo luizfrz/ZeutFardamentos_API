@@ -67,6 +67,10 @@ export const shouldAutoConclude = (before: Conclusion, after: Conclusion) =>
 
 const NO_DEADLINE_DAYS = 9999;
 
+/** Pedido entregue não tem mais prazo correndo: nunca fica atrasado nem urgente. */
+export const orderDaysLeft = (o: { stages: string[]; deliveryDate?: string }) =>
+  o.deliveryDate && !o.stages.includes('ENTREGUE') ? daysUntil(o.deliveryDate) : NO_DEADLINE_DAYS;
+
 /** Normaliza os vínculos: aceita listas ou um id só, sem repetidos. */
 const links = (d: Partial<OrderInput>) => ({
   clientIds: [...new Set(d.clientIds?.length ? d.clientIds : d.clientId ? [d.clientId] : [])],
@@ -80,8 +84,8 @@ export class OrdersService {
   private view(row: OrderRow) {
     const o = toOrder(row);
     const pieces = o.items.reduce((s, i) => s + itemPieces(i), 0);
-    // shortcut: sem prazo vira 9999 dias (BAIXA, nunca atrasado); trocar por daysLeft nulo se a UI precisar distinguir
-    const daysLeft = o.deliveryDate ? daysUntil(o.deliveryDate) : NO_DEADLINE_DAYS;
+    // shortcut: sem prazo ou já entregue vira 9999 dias (BAIXA, nunca atrasado); trocar por daysLeft nulo se a UI precisar distinguir
+    const daysLeft = orderDaysLeft(o);
     const payments = row.payments.map((p) => ({ id: p.id, amount: p.amount, paidAt: p.paidAt.toISOString().slice(0, 10) }));
     const paidTotal = payments.reduce((s, p) => s + p.amount, 0);
     return {
